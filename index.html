@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>Parallel Spiked Gears</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #1a1a1a; font-family: 'Segoe UI', sans-serif; }
+        canvas { display: block; }
+        
+        #ui-panel {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            color: #fff;
+            background: rgba(20, 20, 20, 0.9);
+            padding: 20px;
+            border-radius: 12px;
+            border-left: 4px solid #9b59b6;
+            width: 280px;
+            pointer-events: none;
+            user-select: none;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.6);
+        }
+
+        h1 { margin: 0 0 10px 0; font-size: 1.1rem; color: #fff; letter-spacing: 1px; }
+        
+        .stat-row {
+            display: flex;
+            justify-content: space-between;
+            margin-bottom: 6px;
+            font-size: 0.9rem;
+        }
+        .val { font-family: monospace; font-size: 1.1rem; color: #9b59b6; font-weight: bold; }
+        
+        #controls {
+            position: absolute;
+            bottom: 30px;
+            left: 50%;
+            transform: translateX(-50%);
+            width: 80%;
+            max-width: 400px;
+            background: rgba(20, 20, 20, 0.9);
+            padding: 20px;
+            border-radius: 20px;
+            border: 1px solid #444;
+            pointer-events: auto;
+            text-align: center;
+        }
+
+        input[type=range] {
+            width: 100%;
+            height: 6px;
+            background: #444;
+            border-radius: 3px;
+            -webkit-appearance: none;
+            margin: 15px 0;
+        }
+        input[type=range]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            width: 24px;
+            height: 24px;
+            background: #9b59b6;
+            border-radius: 50%;
+            cursor: pointer;
+            border: 2px solid #fff;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="ui-panel">
+        <h1>Parallel Encoder</h1>
+        <div class="stat-row">
+            <span style="color:#aaa;">Velocity</span>
+            <span id="speed-out" class="val">0.00 m/s</span>
+        </div>
+        <div class="stat-row">
+            <span style="color:#aaa;">Distance</span>
+            <span id="dist-out" class="val">0.00 m</span>
+        </div>
+        <div style="margin-top:12px; font-size:0.8rem; color:#888; border-top:1px solid #333; padding-top:8px;">
+            Alignment: Parallel Axis<br>
+            Gear Design: Spiked Profile
+        </div>
+    </div>
+
+    <div id="controls">
+        <div style="color:#ccc; margin-bottom:5px;">Robot Speed</div>
+        <input type="range" id="speed-slider" min="0" max="100" value="20">
+    </div>
+
+    <script type="module">
+        import * as THREE from 'https://cdn.skypack.dev/three@0.128.0';
+        import { OrbitControls } from 'https://cdn.skypack.dev/three@0.128.0/examples/jsm/controls/OrbitControls.js';
+
+        // --- CONSTANTS ---
+        const INCH_TO_M = 0.0254;
+        const WHEEL_DIA = 12; 
+        const WHEEL_RAD = 6;
+        
+        const GEAR_LARGE_RAD = 3;  
+        const GEAR_SMALL_RAD = 1.5; 
+        
+        // Center-to-Center distance for meshing
+        // Slight overlap (-0.2) for the spikes to interlock nicely visually
+        const CENTER_DIST = GEAR_LARGE_RAD + GEAR_SMALL_RAD - 0.25;
+
+        const SPACER_LEN = 3;
+        const CIRCUMFERENCE_M = (WHEEL_DIA * INCH_TO_M) * Math.PI;
+
+        // --- SCENE ---
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x1a1a1a);
+        scene.fog = new THREE.Fog(0x1a1a1a, 20, 70);
+
+        const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.set(10, 8, 16);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.shadowMap.enabled = true;
+        document.body.appendChild(renderer.domElement);
+
+        const controls = new OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+        controls.target.set(0, 2, -2);
+
+        // --- LIGHTS ---
+        scene.add(new THREE.AmbientLight(0xffffff, 0.5));
+        const dirLight = new THREE.DirectionalLight(0xffffff, 1);
+        dirLight.position.set(5, 10, 8);
+        dirLight.castShadow = true;
+        scene.add(dirLight);
+        
+        const pointLight = new THREE.PointLight(0x9b59b6, 0.5);
+        pointLight.position.set(-5, 5, -5);
+        scene.add(pointLight);
+
+        // --- MATERIALS ---
+        const matTire = new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.9 });
+        const matRim = new THREE.MeshStandardMaterial({ color: 0x666666, metalness: 0.5, roughness: 0.4 });
+        const matGearBlue = new THREE.MeshStandardMaterial({ color: 0x3498db, roughness: 0.4 }); // Blue
+        const matGearPurple = new THREE.MeshStandardMaterial({ color: 0x9b59b6, roughness: 0.4 }); // Purple
+        const matHousing = new THREE.MeshStandardMaterial({ color: 0x222222, roughness: 0.8 });
+        const matBracket = new THREE.MeshStandardMaterial({ color: 0x888888, metalness: 0.6, roughness: 0.3 });
+
+        // --- GEOMETRY: FLAT SPIKED GEAR ---
+        function createSpikedGear(radius, teeth, material, thickness) {
+            const shape = new THREE.Shape();
+            const outerRadius = radius + 0.4;
+            const innerRadius = radius - 0.4;
+            const stepAngle = (Math.PI * 2) / teeth;
+            
+            shape.moveTo(outerRadius, 0);
+            for (let i = 0; i < teeth; i++) {
+                const angle = i * stepAngle;
+                const nextAngle = (i + 1) * stepAngle;
+                const midAngle = angle + (stepAngle / 2);
+
+                shape.lineTo(Math.cos(midAngle) * innerRadius, Math.sin(midAngle) * innerRadius);
+                shape.lineTo(Math.cos(nextAngle) * outerRadius, Math.sin(nextAngle) * outerRadius);
+            }
+            // Hole
+            const hole = new THREE.Path();
+            hole.absarc(0, 0, 0.4, 0, Math.PI*2, true);
+            shape.holes.push(hole);
+
+            const geo = new THREE.ExtrudeGeometry(shape, { depth: thickness, bevelEnabled: false });
+            geo.center(); 
+            return new THREE.Mesh(geo, material);
+        }
+
+        // --- ASSEMBLY ---
+        
+        // 1. WHEEL ASSEMBLY (Rotates Z)
+        const wheelGroup = new THREE.Group();
+        scene.add(wheelGroup);
+
+        // Tire
+        const tire = new THREE.Mesh(new THREE.TorusGeometry(WHEEL_RAD - 0.6, 0.6, 16, 50), matTire);
+        wheelGroup.add(tire);
+        
+        // Rim & Spokes
+        const rimGroup = new THREE.Group();
+        rimGroup.add(new THREE.Mesh(new THREE.TorusGeometry(WHEEL_RAD - 1.2, 0.15, 8, 40), matRim));
+        for(let i=0; i<5; i++) {
+            const spoke = new THREE.Mesh(new THREE.BoxGeometry(WHEEL_RAD*1.5, 0.5, 0.2), matRim);
+            spoke.rotation.z = (Math.PI*2 * i)/5;
+            rimGroup.add(spoke);
+        }
+        wheelGroup.add(rimGroup);
+
+        // Axle Spacer
+        const axleLen = SPACER_LEN + 1.0;
+        const axle = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.35, axleLen, 16), matRim);
+        axle.rotation.x = Math.PI/2;
+        axle.position.z = -axleLen/2;
+        wheelGroup.add(axle);
+
+        // LARGE GEAR (Blue, Flat, Spiked)
+        const gearLarge = createSpikedGear(GEAR_LARGE_RAD, 24, matGearBlue, 0.5);
+        gearLarge.position.z = -SPACER_LEN - 0.5;
+        wheelGroup.add(gearLarge);
+
+        // 2. ENCODER ASSEMBLY (Parallel)
+        // Positioned ABOVE the Large Gear (y-axis offset)
+        // Z-axis aligned with Large Gear
+        
+        const encoderGroup = new THREE.Group();
+        // Position: X=0, Y=Center_Dist, Z=Gear_Plane
+        encoderGroup.position.set(0, CENTER_DIST, -SPACER_LEN - 0.5);
+        scene.add(encoderGroup);
+
+        // SMALL GEAR (Purple, Flat, Spiked)
+        const gearSmall = createSpikedGear(GEAR_SMALL_RAD, 12, matGearPurple, 0.5);
+        // Important: Rotate slightly to mesh spikes into valleys
+        // 12 teeth -> 30 degrees per tooth. Half tooth offset = 15 deg (PI/12)
+        gearSmall.rotation.z = Math.PI / 12; 
+        encoderGroup.add(gearSmall);
+
+        // Encoder Housing (Fixed)
+        const housing = new THREE.Mesh(new THREE.BoxGeometry(2.5, 2.5, 1.5), matHousing);
+        housing.position.z = -1.2; // Behind gear
+        encoderGroup.add(housing);
+
+        // 3. MOUNTING BRACKET (Visualizing connection)
+        const bracketGroup = new THREE.Group();
+        scene.add(bracketGroup);
+
+        // Main vertical pillar from axle
+        const bracketMain = new THREE.Mesh(new THREE.BoxGeometry(1, CENTER_DIST + 2, 0.5), matBracket);
+        bracketMain.position.set(0, (CENTER_DIST + 2)/2, -SPACER_LEN - 2); 
+        bracketGroup.add(bracketMain);
+        
+        // Connector to Encoder Housing
+        const bracketTop = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 2), matBracket);
+        bracketTop.position.set(0, CENTER_DIST, -SPACER_LEN - 1.25);
+        bracketGroup.add(bracketTop);
+
+        // Floor
+        const grid = new THREE.GridHelper(200, 100, 0x555555, 0x222222);
+        grid.position.y = -WHEEL_RAD;
+        scene.add(grid);
+
+        // --- ANIMATION ---
+        let angle = 0;
+        let dist = 0;
+        const RATIO = 2; // 24 / 12
+
+        const slider = document.getElementById('speed-slider');
+        const speedOut = document.getElementById('speed-out');
+        const distOut = document.getElementById('dist-out');
+
+        function animate() {
+            requestAnimationFrame(animate);
+
+            const speed = parseInt(slider.value);
+            
+            if(speed > 0) {
+                const rads = speed * 0.002;
+                angle -= rads;
+
+                // 1. Wheel Rotation (Z Axis)
+                wheelGroup.rotation.z = angle;
+
+                // 2. Encoder Gear Rotation (Z Axis)
+                // Opposite direction, multiplied by ratio
+                const encAngle = -(angle * RATIO * -1) + (Math.PI / 12); 
+                // Wait, standard gears rotate opposite.
+                // If Wheel is CCW (angle decreases), enc must be CW.
+                // Current angle is negative. 
+                // Let's just use the ratio logic:
+                // EncAngle = -(Angle * Ratio)
+                
+                gearSmall.rotation.z = -(angle * RATIO) + (Math.PI / 12);
+
+                // Stats
+                const rpm = speed * 1.5;
+                const mps = (rpm / 60) * CIRCUMFERENCE_M;
+                dist += mps / 60;
+
+                speedOut.innerText = mps.toFixed(2) + " m/s";
+                distOut.innerText = dist.toFixed(2) + " m";
+
+                // Grid
+                const move = (mps/60) * 39.37;
+                grid.position.x = (grid.position.x + move) % 20;
+            }
+
+            controls.update();
+            renderer.render(scene, camera);
+        }
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        animate();
+
+    </script>
+</body>
+</html>
+
